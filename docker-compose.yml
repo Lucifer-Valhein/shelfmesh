@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: shelfmesh
+      POSTGRES_USER: shelfmesh
+      POSTGRES_PASSWORD: shelfmesh_dev_password
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shelfmesh"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  shelfmesh:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      QUARKUS_HTTP_PORT: "8080"
+      QUARKUS_DATASOURCE_DB_KIND: "postgresql"
+      QUARKUS_DATASOURCE_JDBC_URL: "jdbc:postgresql://postgres:5432/shelfmesh"
+      QUARKUS_DATASOURCE_USERNAME: "shelfmesh"
+      QUARKUS_DATASOURCE_PASSWORD: "shelfmesh_dev_password"
+      SHELFMESH_ENCRYPTION_KEY: "replace-with-32-byte-prod-secret-key!!"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/q/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
