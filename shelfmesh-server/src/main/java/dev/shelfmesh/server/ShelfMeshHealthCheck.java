@@ -14,8 +14,12 @@ import org.eclipse.microprofile.health.Readiness;
 @ApplicationScoped
 public class ShelfMeshHealthCheck implements HealthCheck {
 
+    private final AdapterRegistry registry;
+
     @Inject
-    AdapterRegistry registry;
+    public ShelfMeshHealthCheck(AdapterRegistry registry) {
+        this.registry = registry;
+    }
 
     @Override
     public HealthCheckResponse call() {

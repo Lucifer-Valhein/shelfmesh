@@ -31,17 +31,23 @@ import java.util.UUID;
 @RunOnVirtualThread
 public class CommerceGatewayResource {
 
-    @Inject
-    AdapterRegistry registry;
+    private final AdapterRegistry registry;
+    private final SyncEngine engine;
+    private final LedgerStore ledger;
+    private final OutboxStore outbox;
 
     @Inject
-    SyncEngine engine;
-
-    @Inject
-    LedgerStore ledger;
-
-    @Inject
-    OutboxStore outbox;
+    public CommerceGatewayResource(
+            AdapterRegistry registry,
+            SyncEngine engine,
+            LedgerStore ledger,
+            OutboxStore outbox
+    ) {
+        this.registry = registry;
+        this.engine = engine;
+        this.ledger = ledger;
+        this.outbox = outbox;
+    }
 
     public record MarketplaceInfo(
             String slug,

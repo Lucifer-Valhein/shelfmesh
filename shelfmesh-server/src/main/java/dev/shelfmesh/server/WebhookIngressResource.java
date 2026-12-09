@@ -24,8 +24,12 @@ import java.util.Map;
 @RunOnVirtualThread
 public class WebhookIngressResource {
 
+    private final SyncEngine engine;
+
     @Inject
-    SyncEngine engine;
+    public WebhookIngressResource(SyncEngine engine) {
+        this.engine = engine;
+    }
 
     @POST
     @Path("/{marketplace}/{tenantId}")

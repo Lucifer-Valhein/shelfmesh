@@ -18,8 +18,12 @@ public class ShelfMeshBackgroundJobs {
 
     private static final Logger LOG = Logger.getLogger(ShelfMeshBackgroundJobs.class);
 
+    private final SyncEngine engine;
+
     @Inject
-    SyncEngine engine;
+    public ShelfMeshBackgroundJobs(SyncEngine engine) {
+        this.engine = engine;
+    }
 
     @Scheduled(every = "{shelfmesh.outbox.interval}", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     @RunOnVirtualThread

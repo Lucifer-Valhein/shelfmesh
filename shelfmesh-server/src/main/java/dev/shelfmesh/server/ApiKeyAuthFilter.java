@@ -1,5 +1,6 @@
 package dev.shelfmesh.server;
 
+import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.core.Response;
@@ -18,8 +19,12 @@ import java.util.Optional;
 @Provider
 public class ApiKeyAuthFilter implements ContainerRequestFilter {
 
-    @ConfigProperty(name = "shelfmesh.api.key")
-    Optional<String> configuredApiKey;
+    private final Optional<String> configuredApiKey;
+
+    @Inject
+    public ApiKeyAuthFilter(@ConfigProperty(name = "shelfmesh.api.key") Optional<String> configuredApiKey) {
+        this.configuredApiKey = configuredApiKey;
+    }
 
     @Override
     public void filter(ContainerRequestContext requestContext) {

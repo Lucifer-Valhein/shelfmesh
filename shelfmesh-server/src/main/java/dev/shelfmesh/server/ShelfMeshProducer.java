@@ -22,11 +22,17 @@ import javax.sql.DataSource;
 @ApplicationScoped
 public class ShelfMeshProducer {
 
-    @Inject
-    DataSource dataSource;
+    private final DataSource dataSource;
+    private final String encryptionKey;
 
-    @ConfigProperty(name = "shelfmesh.encryption.key")
-    String encryptionKey;
+    @Inject
+    public ShelfMeshProducer(
+            DataSource dataSource,
+            @ConfigProperty(name = "shelfmesh.encryption.key") String encryptionKey
+    ) {
+        this.dataSource = dataSource;
+        this.encryptionKey = encryptionKey;
+    }
 
     @Produces
     @ApplicationScoped
