@@ -74,6 +74,8 @@ public final class OAuthFlowBuilder {
                     + "&redirect_uri=" + encRedirect + "&state=" + encState;
             case POIZON -> "https://open.poizon.com/oauth/authorize?app_key=" + encClient
                     + "&redirect_uri=" + encRedirect + "&state=" + encState;
+            case WHATNOT -> "https://api.whatnot.com/oauth/authorize?response_type=code&client_id=" + encClient
+                    + "&redirect_uri=" + encRedirect + "&state=" + encState;
             case WOOCOMMERCE -> {
                 String store = extras.getOrDefault("storeUrl", "https://store.example.com").replaceAll("/+$", "");
                 yield store + "/wc-auth/v1/authorize?app_name=ShelfMesh&scope=read_write&user_id=" + enc(tenantId)

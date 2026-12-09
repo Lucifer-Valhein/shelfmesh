@@ -6,7 +6,7 @@
 
     <groupId>dev.shelfmesh</groupId>
     <artifactId>shelfmesh-parent</artifactId>
-    <version>0.3.0</version>
+    <version>0.4.0</version>
     <packaging>pom</packaging>
 
     <name>ShelfMesh</name>
@@ -34,6 +34,7 @@
     </properties>
 
     <modules>
+        <module>shelfmesh-bom</module>
         <module>shelfmesh-core</module>
         <module>shelfmesh-store-jdbc</module>
         <module>shelfmesh-adapter-tck</module>
@@ -101,6 +102,11 @@
             <dependency>
                 <groupId>dev.shelfmesh</groupId>
                 <artifactId>shelfmesh-adapter-tiktok-shop</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>dev.shelfmesh</groupId>
+                <artifactId>shelfmesh-adapter-whatnot</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

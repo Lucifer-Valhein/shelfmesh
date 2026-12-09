@@ -1,6 +1,6 @@
 # ShelfMesh
 
-**Open-source Java 25 LTS + Quarkus multi-marketplace commerce sync engine** — one unified API, one atomic double-entry anti-oversell inventory ledger, and pluggable zero-lock-in adapters for **Shopify, eBay, GOAT (Alias), StockX, Poizon (Dewu), WooCommerce, Etsy, and TikTok Shop**.
+**Open-source Java 25 LTS + Quarkus multi-marketplace commerce sync engine** — one unified API, one atomic double-entry anti-oversell inventory ledger, and pluggable zero-lock-in adapters for **Shopify (GraphQL & REST), eBay, GOAT (Alias), StockX, Poizon (Dewu), WooCommerce, Etsy, TikTok Shop, and Whatnot**.
 
 [![Java 25 LTS](https://img.shields.io/badge/Java-25%20LTS-ED8B00.svg)](https://adoptium.net/)
 [![Quarkus 3.40](https://img.shields.io/badge/Quarkus-3.40-4695EB.svg)](https://quarkus.io/)
@@ -30,6 +30,7 @@ ShelfMesh gives you **both**:
 | **WooCommerce** | `shelfmesh-adapter-woocommerce` | Consumer Key/Secret Basic (`REST v3`) | `X-WC-Webhook-Signature` (Base64) | Listings, Inventory, Orders, Tracking, Webhooks |
 | **Etsy** | `shelfmesh-adapter-etsy` | OAuth2 + `x-api-key` (`Open API v3`) | `X-Etsy-Signature` (Hex) | Listings, Inventory, Orders, Tracking, Webhooks |
 | **TikTok Shop** | `shelfmesh-adapter-tiktok-shop` | Canonical Path+Params+Body HMAC-SHA256 | `X-TikTok-Signature` (Hex) | Listings, Inventory, Orders, Tracking, Webhooks |
+| **Whatnot** | `shelfmesh-adapter-whatnot` | OAuth2 Bearer (`seller-api/v1`) | `X-Whatnot-Signature` (Hex) | Listings, Inventory, Orders, Tracking, Webhooks |
 | **Mock Sandbox** | `shelfmesh-adapter-mock` | Zero-credential local sandbox + 429 chaos | `X-ShelfMesh-Signature` (Hex) | Full Sandbox + Drift Testing |
 
 ---

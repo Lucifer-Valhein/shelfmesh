@@ -28,14 +28,17 @@ public class ShelfMeshProducer {
 
     private final DataSource dataSource;
     private final String encryptionKey;
+    private final String txMode;
 
     @Inject
     public ShelfMeshProducer(
             DataSource dataSource,
-            @ConfigProperty(name = "shelfmesh.encryption.key") String encryptionKey
+            @ConfigProperty(name = "shelfmesh.encryption.key") String encryptionKey,
+            @ConfigProperty(name = "shelfmesh.jdbc.tx-mode", defaultValue = "LOCAL_RESOURCE") String txMode
     ) {
         this.dataSource = dataSource;
         this.encryptionKey = encryptionKey;
+        this.txMode = txMode;
     }
 
     @Produces
@@ -47,7 +50,8 @@ public class ShelfMeshProducer {
     @Produces
     @ApplicationScoped
     public JdbcShelfMeshStore jdbcStore() {
-        var store = new JdbcShelfMeshStore(dataSource, new CredentialCipher(encryptionKey));
+        var mode = JdbcShelfMeshStore.TransactionMode.valueOf(txMode.trim().toUpperCase());
+        var store = new JdbcShelfMeshStore(dataSource, new CredentialCipher(encryptionKey), mode);
         store.initializeSchema();
         return store;
     }

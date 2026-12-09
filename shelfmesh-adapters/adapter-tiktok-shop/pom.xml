@@ -6,7 +6,7 @@
     <parent>
         <groupId>dev.shelfmesh</groupId>
         <artifactId>shelfmesh-adapters</artifactId>
-        <version>0.3.0</version>
+        <version>0.4.0</version>
     </parent>
     <artifactId>shelfmesh-adapter-tiktok-shop</artifactId>
     <name>ShelfMesh Adapter — TikTok Shop</name>

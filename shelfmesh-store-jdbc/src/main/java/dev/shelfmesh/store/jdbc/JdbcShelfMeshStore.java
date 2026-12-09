@@ -49,18 +49,35 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
         }
     }
 
+    public enum TransactionMode {
+        /** Standalone mode: JdbcShelfMeshStore manages setAutoCommit/commit/rollback directly. */
+        LOCAL_RESOURCE,
+        /** Embedded Quarkus/Spring @Transactional JTA mode: shares container-managed ACID transaction with Hibernate/Envers. */
+        JTA_MANAGED
+    }
+
     private final DataSource dataSource;
     private final CredentialCipher cipher;
     private final Dialect dialect;
+    private final TransactionMode txMode;
 
     public JdbcShelfMeshStore(DataSource dataSource, CredentialCipher cipher) {
+        this(dataSource, cipher, TransactionMode.LOCAL_RESOURCE);
+    }
+
+    public JdbcShelfMeshStore(DataSource dataSource, CredentialCipher cipher, TransactionMode txMode) {
         this.dataSource = Objects.requireNonNull(dataSource);
         this.cipher = Objects.requireNonNull(cipher);
         this.dialect = Dialect.detect(dataSource);
+        this.txMode = txMode == null ? TransactionMode.LOCAL_RESOURCE : txMode;
     }
 
     public Dialect dialect() {
         return dialect;
+    }
+
+    public TransactionMode transactionMode() {
+        return txMode;
     }
 
     /**
@@ -213,12 +230,13 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
         Objects.requireNonNull(idempotencyKey);
 
         try (Connection conn = dataSource.getConnection()) {
-            conn.setAutoCommit(false);
+            boolean manageTx = txMode == TransactionMode.LOCAL_RESOURCE;
+            if (manageTx) conn.setAutoCommit(false);
             try {
                 // 1. Check idempotency inside transaction
                 LedgerEntry existing = findEntryByIdempotency(conn, tenantId, idempotencyKey);
                 if (existing != null) {
-                    conn.commit();
+                    if (manageTx) conn.commit();
                     return existing;
                 }
 
@@ -245,13 +263,13 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
                 // Re-check idempotency after acquiring row lock in case a concurrent TX just committed it
                 existing = findEntryByIdempotency(conn, tenantId, idempotencyKey);
                 if (existing != null) {
-                    conn.commit();
+                    if (manageTx) conn.commit();
                     return existing;
                 }
 
                 int actualDeltaAvail = absoluteAvailable != null ? (absoluteAvailable - curAvail) : deltaAvail;
                 if (guardOversell && (curAvail + actualDeltaAvail) < 0) {
-                    conn.rollback();
+                    if (manageTx) conn.rollback();
                     throw new InventoryLedger.OversellException(sku, -actualDeltaAvail, curAvail);
                 }
 
@@ -298,17 +316,17 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
                     ins.executeUpdate();
                 }
 
-                conn.commit();
+                if (manageTx) conn.commit();
                 return new LedgerEntry(
                         entryId, idempotencyKey, tenantId, sku, type,
                         actualDeltaAvail, deltaRes, deltaSold,
                         nextAvail, nextRes, nextSold, channel, referenceId, now
                 );
             } catch (RuntimeException ex) {
-                safeRollback(conn);
+                if (manageTx) safeRollback(conn);
                 throw ex;
             } catch (SQLException ex) {
-                safeRollback(conn);
+                if (manageTx) safeRollback(conn);
                 throw new IllegalStateException("JDBC ledger transaction failed: " + ex.getMessage(), ex);
             }
         } catch (SQLException e) {
@@ -317,17 +335,25 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
     }
 
     private void ensureBalanceRowExists(Connection conn, String tenantId, String sku) throws SQLException {
-        // Use savepoint so duplicate insert on concurrent creation doesn't abort PostgreSQL transaction
-        Savepoint sp = conn.setSavepoint();
-        try (PreparedStatement ps = conn.prepareStatement(
-                "INSERT INTO shelfmesh_stock_balances (tenant_id, sku, available, reserved, sold, updated_at) VALUES (?, ?, 0, 0, 0, ?)")) {
+        // Check existence first (JTA-safe: avoids savepoints on JTA-enlisted connections where savepoints may be disallowed)
+        try (PreparedStatement check = conn.prepareStatement(
+                "SELECT 1 FROM shelfmesh_stock_balances WHERE tenant_id = ? AND sku = ?")) {
+            check.setString(1, tenantId);
+            check.setString(2, sku);
+            try (ResultSet rs = check.executeQuery()) {
+                if (rs.next()) return;
+            }
+        }
+        String insertSql = switch (dialect) {
+            case POSTGRESQL -> "INSERT INTO shelfmesh_stock_balances (tenant_id, sku, available, reserved, sold, updated_at) VALUES (?, ?, 0, 0, 0, ?) ON CONFLICT (tenant_id, sku) DO NOTHING";
+            case MYSQL -> "INSERT IGNORE INTO shelfmesh_stock_balances (tenant_id, sku, available, reserved, sold, updated_at) VALUES (?, ?, 0, 0, 0, ?)";
+            case H2 -> "MERGE INTO shelfmesh_stock_balances (tenant_id, sku, available, reserved, sold, updated_at) KEY (tenant_id, sku) VALUES (?, ?, 0, 0, 0, ?)";
+        };
+        try (PreparedStatement ps = conn.prepareStatement(insertSql)) {
             ps.setString(1, tenantId);
             ps.setString(2, sku);
             ps.setTimestamp(3, Timestamp.from(Instant.now()));
             ps.executeUpdate();
-            conn.releaseSavepoint(sp);
-        } catch (SQLException duplicate) {
-            conn.rollback(sp);
         }
     }
 
@@ -426,7 +452,8 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
         String extrasJson = JsonSupport.toJson(creds.extras());
         Instant now = Instant.now();
         try (Connection c = dataSource.getConnection()) {
-            c.setAutoCommit(false);
+            boolean manageTx = txMode == TransactionMode.LOCAL_RESOURCE;
+            if (manageTx) c.setAutoCommit(false);
             try {
                 try (PreparedStatement del = c.prepareStatement(
                         "DELETE FROM shelfmesh_channel_connections WHERE tenant_id = ? AND marketplace = ?")) {
@@ -452,9 +479,9 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
                     ins.setTimestamp(10, Timestamp.from(now));
                     ins.executeUpdate();
                 }
-                c.commit();
+                if (manageTx) c.commit();
             } catch (SQLException ex) {
-                safeRollback(c);
+                if (manageTx) safeRollback(c);
                 throw ex;
             }
         } catch (SQLException e) {
@@ -587,7 +614,8 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
 
         List<OutboxTask> claimed = new ArrayList<>();
         try (Connection c = dataSource.getConnection()) {
-            c.setAutoCommit(false);
+            boolean manageTx = txMode == TransactionMode.LOCAL_RESOURCE;
+            if (manageTx) c.setAutoCommit(false);
             try {
                 try (PreparedStatement ps = c.prepareStatement(selectSql)) {
                     ps.setTimestamp(1, Timestamp.from(now));
@@ -610,9 +638,9 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
                     }
                     upd.executeBatch();
                 }
-                c.commit();
+                if (manageTx) c.commit();
             } catch (SQLException ex) {
-                safeRollback(c);
+                if (manageTx) safeRollback(c);
                 throw ex;
             }
         } catch (SQLException e) {
@@ -689,7 +717,8 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
         String ruleJson = mapping.pricingRule() == null ? null : JsonSupport.toJson(mapping.pricingRule());
         Instant now = mapping.updatedAt() == null ? Instant.now() : mapping.updatedAt();
         try (Connection c = dataSource.getConnection()) {
-            c.setAutoCommit(false);
+            boolean manageTx = txMode == TransactionMode.LOCAL_RESOURCE;
+            if (manageTx) c.setAutoCommit(false);
             try {
                 try (PreparedStatement del = c.prepareStatement(
                         "DELETE FROM shelfmesh_sku_mappings WHERE tenant_id = ? AND sku = ? AND marketplace = ?")) {
@@ -713,9 +742,9 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
                     ins.setTimestamp(7, Timestamp.from(now));
                     ins.executeUpdate();
                 }
-                c.commit();
+                if (manageTx) c.commit();
             } catch (SQLException ex) {
-                safeRollback(c);
+                if (manageTx) safeRollback(c);
                 throw ex;
             }
         } catch (SQLException e) {

@@ -7,7 +7,7 @@
     <parent>
         <groupId>dev.shelfmesh</groupId>
         <artifactId>shelfmesh-parent</artifactId>
-        <version>0.3.0</version>
+        <version>0.4.0</version>
     </parent>
 
     <artifactId>shelfmesh-adapters</artifactId>
@@ -24,5 +24,6 @@
         <module>adapter-woocommerce</module>
         <module>adapter-etsy</module>
         <module>adapter-tiktok-shop</module>
+        <module>adapter-whatnot</module>
     </modules>
 </project>

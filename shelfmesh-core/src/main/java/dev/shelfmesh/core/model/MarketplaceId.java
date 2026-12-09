@@ -14,7 +14,8 @@ public enum MarketplaceId {
     POIZON("poizon", "Poizon (Dewu)"),
     WOOCOMMERCE("woocommerce", "WooCommerce"),
     ETSY("etsy", "Etsy"),
-    TIKTOK_SHOP("tiktok-shop", "TikTok Shop");
+    TIKTOK_SHOP("tiktok-shop", "TikTok Shop"),
+    WHATNOT("whatnot", "Whatnot");
 
     private final String slug;
     private final String displayName;

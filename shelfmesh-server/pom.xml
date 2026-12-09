@@ -7,7 +7,7 @@
     <parent>
         <groupId>dev.shelfmesh</groupId>
         <artifactId>shelfmesh-parent</artifactId>
-        <version>0.3.0</version>
+        <version>0.4.0</version>
     </parent>
 
     <artifactId>shelfmesh-server</artifactId>
@@ -37,6 +37,7 @@
         <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-woocommerce</artifactId></dependency>
         <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-etsy</artifactId></dependency>
         <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-tiktok-shop</artifactId></dependency>
+        <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-whatnot</artifactId></dependency>
 
         <!-- Quarkus REST + OpenAPI + Health + Scheduler + Zero-Hibernate Agroal JDBC + Caffeine -->
         <dependency><groupId>io.quarkus</groupId><artifactId>quarkus-rest-jackson</artifactId></dependency>

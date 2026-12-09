@@ -13,15 +13,15 @@ import static org.hamcrest.Matchers.*;
 class ShelfMeshGatewayTest {
 
     @Test
-    void listsAllNineRegisteredMarketplaceAdapters() {
+    void listsAllTenRegisteredMarketplaceAdapters() {
         given()
                 .when().get("/api/v1/marketplaces")
                 .then()
                 .statusCode(200)
-                .body("size()", equalTo(9))
+                .body("size()", equalTo(10))
                 .body("slug", hasItems(
                         "mock", "shopify", "ebay", "goat", "stockx",
-                        "poizon", "woocommerce", "etsy", "tiktok-shop"
+                        "poizon", "woocommerce", "etsy", "tiktok-shop", "whatnot"
                 ));
     }
 

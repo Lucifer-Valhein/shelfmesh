@@ -128,6 +128,43 @@ public final class ShopifyAdapter implements MarketplaceAdapter {
     public InventoryLevel syncInventory(ChannelCredentials credentials, String sku, int availableQuantity) {
         String locationId = credentials.extra("locationId", "default-location");
         String inventoryItemId = credentials.extra("inventoryItem:" + sku, sku);
+        boolean useGraphQl = "graphql".equalsIgnoreCase(credentials.extra("apiMode", ""))
+                || inventoryItemId.startsWith("gid://shopify/");
+
+        if (useGraphQl) {
+            String gqlLocation = locationId.startsWith("gid://") ? locationId : "gid://shopify/Location/" + locationId;
+            String gqlItem = inventoryItemId.startsWith("gid://") ? inventoryItemId : "gid://shopify/InventoryItem/" + inventoryItemId;
+            String mutation = """
+                    mutation inventorySetQuantities($input: InventorySetQuantitiesInput!) {
+                      inventorySetQuantities(input: $input) {
+                        userErrors { field message }
+                        inventoryAdjustmentGroup { reason }
+                      }
+                    }
+                    """;
+            String body = JsonSupport.toJson(Map.of(
+                    "query", mutation,
+                    "variables", Map.of("input", Map.of(
+                            "name", "available",
+                            "reason", "correction",
+                            "ignoreCompareQuantity", true,
+                            "quantities", List.of(Map.of(
+                                    "inventoryItemId", gqlItem,
+                                    "locationId", gqlLocation,
+                                    "quantity", availableQuantity
+                            ))
+                    ))
+            ));
+            var res = AdapterHttpHelper.checkResponse(marketplaceId(),
+                    http.send(HttpTransport.HttpRequest.post(apiBase(credentials) + "/graphql.json", headers(credentials), body)));
+            var userErrors = JsonSupport.parse(res.body()).path("data").path("inventorySetQuantities").path("userErrors");
+            if (userErrors.isArray() && !userErrors.isEmpty()) {
+                throw new dev.shelfmesh.core.spi.MarketplaceException.ListingRejectedException(
+                        MarketplaceId.SHOPIFY, 422, "Shopify GraphQL userErrors: " + userErrors);
+            }
+            return new InventoryLevel(sku, MarketplaceId.SHOPIFY, availableQuantity, gqlLocation, Instant.now());
+        }
+
         String body = JsonSupport.toJson(Map.of(
                 "location_id", locationId,
                 "inventory_item_id", inventoryItemId,

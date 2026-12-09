@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>dev.shelfmesh</groupId>
+        <artifactId>shelfmesh-parent</artifactId>
+        <version>0.4.0</version>
+    </parent>
+
+    <artifactId>shelfmesh-bom</artifactId>
+    <packaging>pom</packaging>
+    <name>ShelfMesh BOM (Bill of Materials for Embedded Java 25 Apps)</name>
+    <description>Import this BOM in Quarkus, Spring Boot, or Micronaut apps to pull ShelfMesh core, plain-JDBC store, and individual marketplace adapters with aligned versions.</description>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-core</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-store-jdbc</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-tck</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-mock</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-shopify</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-ebay</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-goat</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-stockx</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-poizon</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-woocommerce</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-etsy</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-tiktok-shop</artifactId><version>${project.version}</version></dependency>
+            <dependency><groupId>dev.shelfmesh</groupId><artifactId>shelfmesh-adapter-whatnot</artifactId><version>${project.version}</version></dependency>
+        </dependencies>
+    </dependencyManagement>
+</project>

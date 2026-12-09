@@ -54,4 +54,22 @@ class ShopifyAdapterTckTest extends MarketplaceAdapterTck {
                 "5001", "AJ1-LOST-FOUND-10"
         );
     }
+
+    @org.junit.jupiter.api.Test
+    void syncsInventoryViaModernShopifyGraphQlMutationWhenGidOrGraphQlEnabled() {
+        var transport = new StubHttpTransport(req -> {
+            org.junit.jupiter.api.Assertions.assertTrue(req.url().endsWith("/graphql.json"));
+            org.junit.jupiter.api.Assertions.assertTrue(req.body().contains("inventorySetQuantities"));
+            return StubHttpTransport.okJson("""
+                    {"data":{"inventorySetQuantities":{"userErrors":[],"inventoryAdjustmentGroup":{"reason":"correction"}}}}
+                    """);
+        });
+        var adapter = new ShopifyAdapter(transport);
+        var creds = new ChannelCredentials("tenant-1", MarketplaceId.SHOPIFY, "https://demo.myshopify.com",
+                "k", "s", "shpat_live", null, "whsec",
+                Map.of("apiMode", "graphql", "locationId", "777001", "inventoryItem:AJ1-10", "gid://shopify/InventoryItem/999"));
+        var level = adapter.syncInventory(creds, "AJ1-10", 2);
+        org.junit.jupiter.api.Assertions.assertEquals(2, level.quantity());
+        org.junit.jupiter.api.Assertions.assertEquals("gid://shopify/Location/777001", level.externalLocationId());
+    }
 }
