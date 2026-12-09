@@ -99,8 +99,31 @@ class JdbcShelfMeshStoreTest {
 
         var batch2 = store.claimPending(10, Instant.now().plusSeconds(1));
         assertEquals(1, batch2.size());
+        store.markRetryOrDeadLetter(task.taskId(), "Still 429", Instant.now().plusSeconds(60));
+        assertEquals(1, store.listByStatus(OutboxStore.Status.DEAD_LETTER).size());
+
+        // Replay dead-letter task -> back to PENDING and completes
+        assertTrue(store.replayTask(task.taskId()));
+        var batch3 = store.claimPending(10, Instant.now().plusSeconds(1));
+        assertEquals(1, batch3.size());
         store.markCompleted(task.taskId());
         assertEquals(1, store.listByStatus(OutboxStore.Status.COMPLETED).size());
+
+        // 5. SKU Mapping & Pricing Rule persistence
+        var rule = new dev.shelfmesh.core.pricing.PricingRuleEngine.ChannelPricingRule(
+                MarketplaceId.EBAY, new java.math.BigDecimal("12.5"), new java.math.BigDecimal("2.00"), new java.math.BigDecimal("150.00"), true);
+        store.saveMapping(new dev.shelfmesh.core.storage.StorageSpi.SkuMappingStore.SkuMapping(
+                "t1", "DUNK-PANDA-10", MarketplaceId.EBAY, "EBAY-OFFER-99", "INV-99", rule, Instant.now()));
+        var loadedMap = store.findMapping("t1", "DUNK-PANDA-10", MarketplaceId.EBAY).orElseThrow();
+        assertEquals("EBAY-OFFER-99", loadedMap.externalListingId());
+        assertEquals(new java.math.BigDecimal("12.5"), loadedMap.pricingRule().markupPercent());
+
+        // 6. Encrypted Outbound ERP Webhook subscriptions
+        var sub = store.saveSubscription("t1", "https://erp.example.com/webhooks/shelfmesh", "erp_wh_secret_77");
+        assertEquals(1, store.listSubscriptions("t1").size());
+        assertEquals("erp_wh_secret_77", store.listSubscriptions("t1").getFirst().signingSecret());
+        store.deleteSubscription("t1", sub.subscriptionId());
+        assertEquals(0, store.listSubscriptions("t1").size());
     }
 }
 

@@ -9,9 +9,12 @@ import org.jboss.logging.Logger;
 
 /**
  * Production background workers running on Java 25 Virtual Threads:
- * 1. Durable Transactional Outbox worker (retries failed cross-channel inventory syncs)
- * 2. Proactive OAuth2 token refresher (prevents eBay/StockX/Etsy/TikTok 401 expirations)
- * 3. Periodic cross-marketplace drift reconciler (catches &amp; heals missed webhooks)
+ * 1. Durable Transactional Outbox worker (retries failed cross-channel
+ * inventory syncs)
+ * 2. Proactive OAuth2 token refresher (prevents eBay/StockX/Etsy/TikTok 401
+ * expirations)
+ * 3. Periodic cross-marketplace drift reconciler (catches &amp; heals missed
+ * webhooks)
  */
 @ApplicationScoped
 public class ShelfMeshBackgroundJobs {
@@ -53,4 +56,3 @@ public class ShelfMeshBackgroundJobs {
         }
     }
 }
-

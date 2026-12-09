@@ -6,7 +6,7 @@
     <parent>
         <groupId>dev.shelfmesh</groupId>
         <artifactId>shelfmesh-adapters</artifactId>
-        <version>0.2.0</version>
+        <version>0.3.0</version>
     </parent>
     <artifactId>shelfmesh-adapter-shopify</artifactId>
     <name>ShelfMesh Adapter — Shopify</name>

@@ -1,23 +1,18 @@
 # ShelfMesh Roadmap
 
-## v0.2 (Shipped)
+## v0.3 (Shipped — Production-Grade Platform)
 - [x] Pure Java 25 LTS core SPI (`shelfmesh-core`), sealed `WebhookEvent` / `MarketplaceException`, `ScopedValue` tenant context, and Virtual-Thread parallel fan-out
-- [x] Atomic double-entry anti-oversell ledger (`InventoryLedger` + zero-Hibernate plain-JDBC `JdbcShelfMeshStore` for PostgreSQL & MySQL 8+)
-- [x] AES-256-GCM credential encryption at rest (`CredentialCipher`)
-- [x] Durable transactional outbox (`FOR UPDATE SKIP LOCKED`) + `@Scheduled` outbox retry worker, OAuth auto-refresher, and drift reconciler
-- [x] Bounded Caffeine `CacheStore` + optional API key protection (`X-API-Key` / `Bearer`)
+- [x] Zero-Hibernate Plain-JDBC store (`shelfmesh-store-jdbc`) for **PostgreSQL** & **MySQL 8+**: ACID `SELECT ... FOR UPDATE` anti-oversell ledger, AES-256-GCM encrypted token vault, durable webhook dedup, and `FOR UPDATE SKIP LOCKED` transactional outbox + DLQ replay API
+- [x] First-class 1-to-N **SKU Mapping Vault** (`shelfmesh_sku_mappings`) + exact `BigDecimal` **Fee-Aware Channel Pricing Rules** (markup %, offset, `.99` rounding, margin floor)
+- [x] **Proactive Token-Bucket Rate Limiter** (`ChannelRateLimiter`) honoring every marketplace's `RateLimitPolicy` before sending requests
+- [x] Turnkey **OAuth2 Authorize & Callback** endpoints (`/oauth/{marketplace}/authorize`, `/callback`) with stateless HMAC CSRF `state` verification
+- [x] Signed **Outbound ERP Webhook Dispatcher** (`X-ShelfMesh-Signature`) pushing normalized orders from all 9 marketplaces to external ERPs/WMS
+- [x] **Prometheus / Micrometer Metrics** (`/q/metrics`) + embedded **Live Ops Console UI** (`/`) with 1-click sandbox anti-oversell demo
 - [x] 9 TCK-verified adapters: Shopify, eBay, GOAT (Alias), StockX, Poizon (Dewu), WooCommerce, Etsy, TikTok Shop, Mock Sandbox
-- [x] Quarkus 3.40.2 self-hosted gateway + OpenAPI/Swagger UI + Docker Compose (PostgreSQL 17)
+- [x] Automated GitHub Container Registry (`ghcr.io/lucifer-valhein/shelfmesh`) Docker releases
 
-## v0.3 (Next)
-- [ ] Optional `shelfmesh-cache-redis` adapter for multi-replica distributed rate-limit counters & shared cache
-- [ ] Optional `shelfmesh-store-mongo` community adapter (`findOneAndUpdate` atomic document ledger)
-- [ ] OAuth2 browser consent redirect & callback endpoints (`/oauth/{marketplace}/authorize` & `/callback`)
-- [ ] GraalVM 25 native-image release binaries in GitHub Releases
-
-## v0.4 — Ecosystem Growth
-- [ ] Amazon SP-API adapter
-- [ ] Walmart Marketplace adapter
-- [ ] Whatnot & Mercari adapters
-- [ ] OpenTelemetry metrics & distributed tracing exporter
-
+## v0.4 (Next)
+- [ ] Optional `shelfmesh-cache-redis` module for multi-replica distributed rate-limit buckets & shared cache
+- [ ] Amazon SP-API & Walmart Marketplace official adapters
+- [ ] GraalVM 25 native-image Linux/macOS binary releases
+- [ ] Whatnot, Mercari, and BigCommerce community adapters

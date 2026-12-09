@@ -1,21 +1,28 @@
 package dev.shelfmesh.core.engine;
 
+import dev.shelfmesh.core.ledger.InventoryLedger;
 import dev.shelfmesh.core.model.ChannelModels.ChannelCredentials;
 import dev.shelfmesh.core.model.ChannelModels.InventoryLevel;
 import dev.shelfmesh.core.model.ChannelModels.OAuthToken;
 import dev.shelfmesh.core.model.Listing;
 import dev.shelfmesh.core.model.MarketplaceId;
+import dev.shelfmesh.core.model.Money;
 import dev.shelfmesh.core.model.Order;
 import dev.shelfmesh.core.model.WebhookEvent;
+import dev.shelfmesh.core.pricing.PricingRuleEngine;
+import dev.shelfmesh.core.ratelimit.TokenBucketRateLimiter;
+import dev.shelfmesh.core.ratelimit.TokenBucketRateLimiter.ChannelRateLimiter;
 import dev.shelfmesh.core.spi.AdapterRegistry;
 import dev.shelfmesh.core.spi.MarketplaceAdapter;
 import dev.shelfmesh.core.spi.MarketplaceException;
 import dev.shelfmesh.core.storage.InMemoryStores;
 import dev.shelfmesh.core.storage.StorageSpi.*;
+import dev.shelfmesh.core.webhook.OutboundWebhookDispatcher;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,8 +33,11 @@ import java.util.concurrent.Future;
 /**
  * Core multi-marketplace orchestration engine powered by Java 25 Virtual Threads &amp; ScopedValue.
  *
- * Pluggable persistence &amp; caching via {@link LedgerStore}, {@link ConnectionStore},
- * {@link OutboxStore}, and {@link CacheStore} (zero Hibernate, zero framework lock-in).
+ * Combines:
+ * - Proactive per-(tenant, marketplace) token-bucket rate limiting
+ * - Fee-aware channel pricing rules &amp; 1-to-N SKU ↔ external-ID mapping vault
+ * - Atomic double-entry anti-oversell ledger + durable transactional outbox fallback
+ * - Signed outbound ERP webhook event dispatch + pluggable Micrometer/OTel telemetry hooks
  */
 public final class SyncEngine {
 
@@ -63,7 +73,8 @@ public final class SyncEngine {
             boolean accepted,
             boolean duplicate,
             WebhookEvent event,
-            List<FanOutReport> fanOutReports
+            List<FanOutReport> fanOutReports,
+            List<OutboundWebhookDispatcher.DeliveryResult> outboundDeliveries
     ) {}
 
     public record OutboxRunSummary(int claimed, int succeeded, int retriedOrDeadLettered) {}
@@ -72,7 +83,13 @@ public final class SyncEngine {
     private final LedgerStore ledger;
     private final ConnectionStore connections;
     private final OutboxStore outbox;
+    private final SkuMappingStore skuMappings;
+    private final OutboundWebhookStore outboundWebhooks;
     private final CacheStore cache;
+    private final ChannelRateLimiter rateLimiter;
+    private final PricingRuleEngine pricingEngine;
+    private final OutboundWebhookDispatcher outboundDispatcher;
+    private final SyncTelemetry telemetry;
     private final int maxRetries;
 
     public SyncEngine(AdapterRegistry registry, LedgerStore ledger) {
@@ -81,7 +98,13 @@ public final class SyncEngine {
                 ledger,
                 new InMemoryStores.InMemoryConnectionStore(),
                 new InMemoryStores.InMemoryOutboxStore(),
+                new InMemoryStores.InMemorySkuMappingStore(),
+                new InMemoryStores.InMemoryOutboundWebhookStore(),
                 new InMemoryStores.InMemoryCacheStore(),
+                new TokenBucketRateLimiter.InMemoryTokenBucketLimiter(),
+                new PricingRuleEngine(),
+                new OutboundWebhookDispatcher(),
+                SyncTelemetry.NOOP,
                 3
         );
     }
@@ -91,14 +114,26 @@ public final class SyncEngine {
             LedgerStore ledger,
             ConnectionStore connections,
             OutboxStore outbox,
+            SkuMappingStore skuMappings,
+            OutboundWebhookStore outboundWebhooks,
             CacheStore cache,
+            ChannelRateLimiter rateLimiter,
+            PricingRuleEngine pricingEngine,
+            OutboundWebhookDispatcher outboundDispatcher,
+            SyncTelemetry telemetry,
             int maxRetries
     ) {
         this.registry = registry;
         this.ledger = ledger;
         this.connections = connections;
         this.outbox = outbox;
+        this.skuMappings = skuMappings;
+        this.outboundWebhooks = outboundWebhooks;
         this.cache = cache;
+        this.rateLimiter = rateLimiter;
+        this.pricingEngine = pricingEngine;
+        this.outboundDispatcher = outboundDispatcher;
+        this.telemetry = telemetry == null ? SyncTelemetry.NOOP : telemetry;
         this.maxRetries = Math.max(1, maxRetries);
     }
 
@@ -123,6 +158,24 @@ public final class SyncEngine {
                 });
     }
 
+    private ChannelCredentials enrichWithSkuMapping(ChannelCredentials base, String tenantId, String sku, MarketplaceId id) {
+        var opt = skuMappings.findMapping(tenantId, sku, id);
+        if (opt.isEmpty()) return base;
+        var m = opt.get();
+        Map<String, String> merged = new HashMap<>(base.extras());
+        if (m.externalListingId() != null && !m.externalListingId().isBlank()) {
+            merged.put("listing:" + sku, m.externalListingId());
+            merged.put("product:" + sku, m.externalListingId());
+        }
+        if (m.externalInventoryId() != null && !m.externalInventoryId().isBlank()) {
+            merged.put("inventoryItem:" + sku, m.externalInventoryId());
+        }
+        return new ChannelCredentials(
+                base.tenantId(), base.marketplace(), base.baseUrl(), base.apiKey(), base.apiSecret(),
+                base.accessToken(), base.refreshToken(), base.webhookSecret(), merged
+        );
+    }
+
     private static String connCacheKey(String tenantId, MarketplaceId id) {
         return "conn:" + tenantId + ":" + id.slug();
     }
@@ -131,10 +184,13 @@ public final class SyncEngine {
     public AdapterRegistry registry() { return registry; }
     public ConnectionStore connections() { return connections; }
     public OutboxStore outbox() { return outbox; }
+    public SkuMappingStore skuMappings() { return skuMappings; }
+    public OutboundWebhookStore outboundWebhooks() { return outboundWebhooks; }
     public CacheStore cache() { return cache; }
 
     /**
-     * Publishes or updates a listing across target marketplaces concurrently on Java 25 Virtual Threads.
+     * Publishes or updates a listing across target marketplaces concurrently on Java 25 Virtual Threads,
+     * applying per-channel pricing rules automatically and saving returned external listing IDs to {@link SkuMappingStore}.
      */
     public List<Listing> publishListing(String tenantId, Listing listing, List<MarketplaceId> targetChannels) {
         var ctx = TenantContext.of(tenantId);
@@ -142,9 +198,32 @@ public final class SyncEngine {
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 List<Future<Listing>> futures = new ArrayList<>();
                 for (MarketplaceId id : targetChannels) {
-                    ChannelCredentials creds = resolveConnection(tenantId, id);
+                    ChannelCredentials creds = enrichWithSkuMapping(resolveConnection(tenantId, id), tenantId, listing.sku(), id);
                     MarketplaceAdapter adapter = registry.require(id);
-                    futures.add(executor.submit(() -> executeWithRetry(() -> adapter.upsertListing(creds, listing))));
+
+                    var existingMap = skuMappings.findMapping(tenantId, listing.sku(), id);
+                    Money channelPrice = existingMap
+                            .map(m -> pricingEngine.calculate(listing.price(), m.pricingRule()))
+                            .orElse(listing.price());
+                    Listing channelListing = new Listing(
+                            listing.sku(),
+                            existingMap.map(SkuMappingStore.SkuMapping::externalListingId).orElse(listing.externalListingId()),
+                            id, listing.title(), listing.description(), listing.brand(), listing.category(),
+                            listing.size(), listing.condition(), listing.gtin(), channelPrice, listing.quantity(),
+                            listing.status(), listing.imageUrls(), listing.attributes(), Instant.now()
+                    );
+
+                    futures.add(executor.submit(() -> {
+                        rateLimiter.acquire(tenantId, id, adapter.rateLimitPolicy());
+                        Listing saved = executeWithRetry(() -> adapter.upsertListing(creds, channelListing));
+                        skuMappings.saveMapping(new SkuMappingStore.SkuMapping(
+                                tenantId, listing.sku(), id, saved.externalListingId(),
+                                existingMap.map(SkuMappingStore.SkuMapping::externalInventoryId).orElse(saved.externalListingId()),
+                                existingMap.map(SkuMappingStore.SkuMapping::pricingRule).orElse(null),
+                                Instant.now()
+                        ));
+                        return saved;
+                    }));
                 }
                 List<Listing> published = new ArrayList<>();
                 for (Future<Listing> f : futures) {
@@ -158,9 +237,8 @@ public final class SyncEngine {
     }
 
     /**
-     * Pushes the authoritative ledger balance for a SKU to all connected channels (excluding source).
-     * Any channel that still fails after immediate retries is automatically persisted to {@link OutboxStore}
-     * so zero anti-oversell updates are ever lost.
+     * Pushes the authoritative ledger balance for a SKU to all connected channels (excluding source),
+     * paced by per-channel token-bucket rate limits and backed by the durable {@link OutboxStore}.
      */
     public FanOutReport fanOutInventory(String tenantId, String sku, MarketplaceId excludeChannel) {
         var ctx = TenantContext.of(tenantId);
@@ -174,14 +252,18 @@ public final class SyncEngine {
                 for (var entry : channels.entrySet()) {
                     MarketplaceId id = entry.getKey();
                     if (id == excludeChannel) continue;
-                    ChannelCredentials creds = entry.getValue();
+                    ChannelCredentials creds = enrichWithSkuMapping(entry.getValue(), tenantId, sku, id);
                     MarketplaceAdapter adapter = registry.require(id);
 
                     futures.add(executor.submit(() -> {
+                        long start = System.nanoTime();
                         try {
+                            rateLimiter.acquire(tenantId, id, adapter.rateLimitPolicy());
                             InventoryLevel synced = executeWithRetry(() -> adapter.syncInventory(creds, sku, available));
+                            telemetry.recordSyncAttempt(id, true, (System.nanoTime() - start) / 1_000_000L);
                             return new ChannelSyncResult(id, true, synced.quantity(), false, null);
                         } catch (Exception ex) {
+                            telemetry.recordSyncAttempt(id, false, (System.nanoTime() - start) / 1_000_000L);
                             outbox.enqueueInventorySync(tenantId, id, sku, available, 5);
                             return new ChannelSyncResult(id, false, -1, true, ex.getMessage());
                         }
@@ -198,17 +280,18 @@ public final class SyncEngine {
         });
     }
 
-    /**
-     * Drains pending outbox tasks (called by Quarkus {@code @Scheduled} worker or manual trigger).
-     */
     public OutboxRunSummary processOutboxBatch(int batchSize) {
         List<OutboxStore.OutboxTask> batch = outbox.claimPending(batchSize, Instant.now());
         int ok = 0;
         int failed = 0;
         for (var task : batch) {
             try {
-                ChannelCredentials creds = resolveConnection(task.tenantId(), task.targetMarketplace());
+                ChannelCredentials creds = enrichWithSkuMapping(
+                        resolveConnection(task.tenantId(), task.targetMarketplace()),
+                        task.tenantId(), task.sku(), task.targetMarketplace()
+                );
                 MarketplaceAdapter adapter = registry.require(task.targetMarketplace());
+                rateLimiter.acquire(task.tenantId(), task.targetMarketplace(), adapter.rateLimitPolicy());
                 int latestAvailable = ledger.balance(task.tenantId(), task.sku()).available();
                 adapter.syncInventory(creds, task.sku(), latestAvailable);
                 outbox.markCompleted(task.taskId());
@@ -222,9 +305,6 @@ public final class SyncEngine {
         return new OutboxRunSummary(batch.size(), ok, failed);
     }
 
-    /**
-     * Proactively refreshes OAuth tokens across all tenants &amp; OAuth-capable channels.
-     */
     public int refreshAllOAuthTokens() {
         int refreshed = 0;
         for (String tenantId : connections.listTenantIds()) {
@@ -239,17 +319,12 @@ public final class SyncEngine {
                         connectChannel(creds.withTokens(token.accessToken(), token.refreshToken()));
                         refreshed++;
                     }
-                } catch (Exception ignored) {
-                    // Logged by scheduler caller; keep refreshing remaining tenants
-                }
+                } catch (Exception ignored) {}
             }
         }
         return refreshed;
     }
 
-    /**
-     * Verifies, deduplicates (durably via {@link ConnectionStore}), and processes an inbound marketplace webhook.
-     */
     public WebhookProcessingResult handleWebhook(
             String tenantId,
             MarketplaceId marketplace,
@@ -265,15 +340,22 @@ public final class SyncEngine {
 
         WebhookEvent event = adapter.parseWebhook(rawBody, headers);
         if (!connections.recordWebhookIfNew(tenantId, marketplace, event.eventId())) {
-            return new WebhookProcessingResult(true, true, event, List.of());
+            telemetry.recordWebhookProcessed(marketplace, true);
+            return new WebhookProcessingResult(true, true, event, List.of(), List.of());
         }
+        telemetry.recordWebhookProcessed(marketplace, false);
 
         List<FanOutReport> reports = new ArrayList<>();
         switch (event) {
             case WebhookEvent.OrderCreated oc -> {
                 for (Order.OrderItem item : oc.order().items()) {
                     String idem = "order:" + marketplace.slug() + ":" + oc.order().externalOrderId() + ":" + item.sku();
-                    ledger.commitSale(tenantId, item.sku(), item.quantity(), marketplace, idem, oc.order().externalOrderId());
+                    try {
+                        ledger.commitSale(tenantId, item.sku(), item.quantity(), marketplace, idem, oc.order().externalOrderId());
+                    } catch (InventoryLedger.OversellException ex) {
+                        telemetry.recordOversellBlocked(marketplace, item.sku());
+                        throw ex;
+                    }
                     reports.add(fanOutInventory(tenantId, item.sku(), marketplace));
                 }
             }
@@ -289,17 +371,13 @@ public final class SyncEngine {
                 ledger.setAvailable(tenantId, inv.sku(), inv.newQuantity(), idem, "webhook:" + marketplace.slug());
                 reports.add(fanOutInventory(tenantId, inv.sku(), marketplace));
             }
-            case WebhookEvent.ListingUpdated _, WebhookEvent.UnknownEvent _ -> {
-                // Recorded & acknowledged cleanly with no stock delta
-            }
+            case WebhookEvent.ListingUpdated _, WebhookEvent.UnknownEvent _ -> {}
         }
 
-        return new WebhookProcessingResult(true, false, event, reports);
+        var deliveries = outboundDispatcher.dispatch(outboundWebhooks.listSubscriptions(tenantId), tenantId, event);
+        return new WebhookProcessingResult(true, false, event, reports, deliveries);
     }
 
-    /**
-     * Checks all connected channels against the authoritative ledger and heals any stock drift automatically.
-     */
     public List<DriftItem> reconcileDrift(String tenantId, List<String> skus, boolean autoHeal) {
         var channels = connectedChannels(tenantId);
         List<DriftItem> drifts = new ArrayList<>();
@@ -308,14 +386,17 @@ public final class SyncEngine {
             int ledgerQty = ledger.balance(tenantId, sku).available();
             for (var entry : channels.entrySet()) {
                 MarketplaceId id = entry.getKey();
-                ChannelCredentials creds = entry.getValue();
+                ChannelCredentials creds = enrichWithSkuMapping(entry.getValue(), tenantId, sku, id);
                 MarketplaceAdapter adapter = registry.require(id);
 
+                rateLimiter.acquire(tenantId, id, adapter.rateLimitPolicy());
                 InventoryLevel remote = executeWithRetry(() -> adapter.fetchInventory(creds, sku));
                 if (remote.quantity() != ledgerQty) {
                     boolean healed = false;
                     if (autoHeal) {
+                        rateLimiter.acquire(tenantId, id, adapter.rateLimitPolicy());
                         executeWithRetry(() -> adapter.syncInventory(creds, sku, ledgerQty));
+                        telemetry.recordDriftHealed(id, sku);
                         healed = true;
                     }
                     drifts.add(new DriftItem(id, sku, ledgerQty, remote.quantity(), healed));
@@ -325,15 +406,12 @@ public final class SyncEngine {
         return drifts;
     }
 
-    /**
-     * Reconciles every tracked SKU across every connected tenant (invoked by Quarkus {@code @Scheduled} job).
-     */
     public List<DriftItem> reconcileAllTenants(boolean autoHeal) {
         List<DriftItem> allDrifts = new ArrayList<>();
         Set<String> tenants = connections.listTenantIds();
         for (String tenantId : tenants) {
             List<String> skus = ledger.listBalances(tenantId).stream()
-                    .map(dev.shelfmesh.core.ledger.InventoryLedger.StockBalance::sku)
+                    .map(InventoryLedger.StockBalance::sku)
                     .toList();
             if (!skus.isEmpty()) {
                 allDrifts.addAll(reconcileDrift(tenantId, skus, autoHeal));
@@ -365,10 +443,6 @@ public final class SyncEngine {
     }
 
     private static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(Math.max(1, millis));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        try { Thread.sleep(Math.max(1, millis)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 }

@@ -13,8 +13,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Constant-time API key guard for {@code /api/v1/**} management endpoints when {@code shelfmesh.api.key} is configured.
- * Inbound {@code /webhooks/**} rely on marketplace cryptographic HMAC verification instead.
+ * Constant-time API key guard for {@code /api/v1/**} management endpoints when
+ * {@code shelfmesh.api.key} is configured.
+ * Inbound {@code /webhooks/**} rely on marketplace cryptographic HMAC
+ * verification instead.
  */
 @Provider
 public class ApiKeyAuthFilter implements ContainerRequestFilter {
@@ -52,4 +54,3 @@ public class ApiKeyAuthFilter implements ContainerRequestFilter {
         }
     }
 }
-

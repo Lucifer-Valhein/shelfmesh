@@ -69,7 +69,57 @@ public final class StorageSpi {
         List<OutboxTask> claimPending(int batchSize, Instant now);
         void markCompleted(String taskId);
         void markRetryOrDeadLetter(String taskId, String errorMessage, Instant nextAttemptAt);
+        boolean replayTask(String taskId);
         List<OutboxTask> listByStatus(Status status);
+    }
+
+    /**
+     * Durable 1-to-N SKU ↔ Marketplace external ID &amp; channel pricing rule mapping store.
+     */
+    public interface SkuMappingStore {
+        record SkuMapping(
+                String tenantId,
+                String sku,
+                MarketplaceId marketplace,
+                String externalListingId,
+                String externalInventoryId,
+                dev.shelfmesh.core.pricing.PricingRuleEngine.ChannelPricingRule pricingRule,
+                Instant updatedAt
+        ) {}
+
+        void saveMapping(SkuMapping mapping);
+        Optional<SkuMapping> findMapping(String tenantId, String sku, MarketplaceId marketplace);
+        List<SkuMapping> listMappingsForSku(String tenantId, String sku);
+        List<SkuMapping> listAllMappings(String tenantId);
+    }
+
+    /**
+     * Durable customer ERP/WMS outbound webhook subscriptions.
+     */
+    public interface OutboundWebhookStore {
+        record OutboundSubscription(
+                String subscriptionId,
+                String tenantId,
+                String targetUrl,
+                String signingSecret,
+                boolean active,
+                Instant createdAt
+        ) {}
+
+        OutboundSubscription saveSubscription(String tenantId, String targetUrl, String signingSecret);
+        List<OutboundSubscription> listSubscriptions(String tenantId);
+        void deleteSubscription(String tenantId, String subscriptionId);
+    }
+
+    /**
+     * Pluggable telemetry hook (wired to Micrometer/Prometheus/OpenTelemetry in shelfmesh-server).
+     */
+    public interface SyncTelemetry {
+        SyncTelemetry NOOP = new SyncTelemetry() {};
+        default void recordSyncAttempt(MarketplaceId marketplace, boolean success, long durationMs) {}
+        default void recordOversellBlocked(MarketplaceId marketplace, String sku) {}
+        default void recordWebhookProcessed(MarketplaceId marketplace, boolean duplicate) {}
+        default void recordDriftHealed(MarketplaceId marketplace, String sku) {}
     }
 
     /**

@@ -13,11 +13,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup Eclipse Temurin JDK 25 LTS
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '25'
           cache: 'maven'
 
-      - name: Build and Run Core, All 9 Adapter TCKs, and Quarkus E2E Tests
+      - name: Build and Run Core, JDBC Store, All 9 Adapter TCKs, and Quarkus E2E Tests
         run: mvn -B test

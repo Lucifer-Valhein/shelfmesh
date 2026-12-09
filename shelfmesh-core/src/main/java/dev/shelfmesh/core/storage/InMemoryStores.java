@@ -99,8 +99,69 @@ public final class InMemoryStores {
         }
 
         @Override
+        public boolean replayTask(String taskId) {
+            OutboxTask updated = tasks.computeIfPresent(taskId, (_, t) -> new OutboxTask(
+                    t.taskId(), t.tenantId(), t.targetMarketplace(), t.sku(), t.targetQuantity(),
+                    Status.PENDING, 0, t.maxAttempts(), Instant.now(), null, t.createdAt()
+            ));
+            return updated != null;
+        }
+
+        @Override
         public List<OutboxTask> listByStatus(Status status) {
             return tasks.values().stream().filter(t -> t.status() == status).toList();
+        }
+    }
+
+    public static final class InMemorySkuMappingStore implements SkuMappingStore {
+        private final Map<String, SkuMapping> mappings = new ConcurrentHashMap<>();
+
+        private static String k(String t, String sku, MarketplaceId mp) {
+            return t + "::" + sku + "::" + mp.slug();
+        }
+
+        @Override
+        public void saveMapping(SkuMapping mapping) {
+            mappings.put(k(mapping.tenantId(), mapping.sku(), mapping.marketplace()), mapping);
+        }
+
+        @Override
+        public Optional<SkuMapping> findMapping(String tenantId, String sku, MarketplaceId marketplace) {
+            return Optional.ofNullable(mappings.get(k(tenantId, sku, marketplace)));
+        }
+
+        @Override
+        public List<SkuMapping> listMappingsForSku(String tenantId, String sku) {
+            String prefix = tenantId + "::" + sku + "::";
+            return mappings.entrySet().stream().filter(e -> e.getKey().startsWith(prefix)).map(Map.Entry::getValue).toList();
+        }
+
+        @Override
+        public List<SkuMapping> listAllMappings(String tenantId) {
+            String prefix = tenantId + "::";
+            return mappings.entrySet().stream().filter(e -> e.getKey().startsWith(prefix)).map(Map.Entry::getValue).toList();
+        }
+    }
+
+    public static final class InMemoryOutboundWebhookStore implements OutboundWebhookStore {
+        private final Map<String, OutboundSubscription> subs = new ConcurrentHashMap<>();
+
+        @Override
+        public OutboundSubscription saveSubscription(String tenantId, String targetUrl, String signingSecret) {
+            String id = UUID.randomUUID().toString();
+            var sub = new OutboundSubscription(id, tenantId, targetUrl, signingSecret, true, Instant.now());
+            subs.put(id, sub);
+            return sub;
+        }
+
+        @Override
+        public List<OutboundSubscription> listSubscriptions(String tenantId) {
+            return subs.values().stream().filter(s -> s.tenantId().equals(tenantId)).toList();
+        }
+
+        @Override
+        public void deleteSubscription(String tenantId, String subscriptionId) {
+            subs.computeIfPresent(subscriptionId, (_, s) -> s.tenantId().equals(tenantId) ? null : s);
         }
     }
 

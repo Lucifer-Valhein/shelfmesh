@@ -8,10 +8,13 @@ import dev.shelfmesh.core.ledger.InventoryLedger.LedgerEntry;
 import dev.shelfmesh.core.ledger.InventoryLedger.StockBalance;
 import dev.shelfmesh.core.model.ChannelModels.ChannelCredentials;
 import dev.shelfmesh.core.model.MarketplaceId;
+import dev.shelfmesh.core.pricing.PricingRuleEngine.ChannelPricingRule;
 import dev.shelfmesh.core.security.CredentialCipher;
 import dev.shelfmesh.core.storage.StorageSpi.ConnectionStore;
 import dev.shelfmesh.core.storage.StorageSpi.LedgerStore;
+import dev.shelfmesh.core.storage.StorageSpi.OutboundWebhookStore;
 import dev.shelfmesh.core.storage.StorageSpi.OutboxStore;
+import dev.shelfmesh.core.storage.StorageSpi.SkuMappingStore;
 
 import javax.sql.DataSource;
 import java.sql.*;
@@ -27,7 +30,7 @@ import java.util.*;
  * - Durable idempotent webhook deduplication
  * - Transactional outbox claiming with {@code FOR UPDATE SKIP LOCKED} on Postgres &amp; MySQL 8+
  */
-public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, OutboxStore {
+public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, OutboxStore, SkuMappingStore, OutboundWebhookStore {
 
     public enum Dialect {
         POSTGRESQL,
@@ -132,6 +135,28 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
                     max_attempts INT NOT NULL DEFAULT 5,
                     next_attempt_at TIMESTAMP NOT NULL,
                     last_error %s,
+                    created_at TIMESTAMP NOT NULL
+                )
+                """.formatted(textType),
+                """
+                CREATE TABLE IF NOT EXISTS shelfmesh_sku_mappings (
+                    tenant_id VARCHAR(128) NOT NULL,
+                    sku VARCHAR(192) NOT NULL,
+                    marketplace VARCHAR(64) NOT NULL,
+                    external_listing_id VARCHAR(255),
+                    external_inventory_id VARCHAR(255),
+                    pricing_rule_json %s,
+                    updated_at TIMESTAMP NOT NULL,
+                    PRIMARY KEY (tenant_id, sku, marketplace)
+                )
+                """.formatted(textType),
+                """
+                CREATE TABLE IF NOT EXISTS shelfmesh_outbound_webhooks (
+                    subscription_id VARCHAR(64) PRIMARY KEY,
+                    tenant_id VARCHAR(128) NOT NULL,
+                    target_url VARCHAR(1024) NOT NULL,
+                    signing_secret %s NOT NULL,
+                    active BOOLEAN NOT NULL DEFAULT TRUE,
                     created_at TIMESTAMP NOT NULL
                 )
                 """.formatted(textType)
@@ -628,6 +653,19 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
     }
 
     @Override
+    public boolean replayTask(String taskId) {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "UPDATE shelfmesh_outbox_tasks SET status = 'PENDING', attempts = 0, last_error = NULL, next_attempt_at = ? WHERE task_id = ?")) {
+            ps.setTimestamp(1, Timestamp.from(Instant.now()));
+            ps.setString(2, taskId);
+            return ps.executeUpdate() > 0;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to replay outbox task", e);
+        }
+    }
+
+    @Override
     public List<OutboxTask> listByStatus(Status status) {
         List<OutboxTask> out = new ArrayList<>();
         try (Connection c = dataSource.getConnection();
@@ -642,6 +680,182 @@ public final class JdbcShelfMeshStore implements LedgerStore, ConnectionStore, O
             throw new IllegalStateException("Failed to list outbox tasks", e);
         }
         return out;
+    }
+
+    // ==================== SkuMappingStore ====================
+
+    @Override
+    public void saveMapping(SkuMapping mapping) {
+        String ruleJson = mapping.pricingRule() == null ? null : JsonSupport.toJson(mapping.pricingRule());
+        Instant now = mapping.updatedAt() == null ? Instant.now() : mapping.updatedAt();
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement del = c.prepareStatement(
+                        "DELETE FROM shelfmesh_sku_mappings WHERE tenant_id = ? AND sku = ? AND marketplace = ?")) {
+                    del.setString(1, mapping.tenantId());
+                    del.setString(2, mapping.sku());
+                    del.setString(3, mapping.marketplace().slug());
+                    del.executeUpdate();
+                }
+                try (PreparedStatement ins = c.prepareStatement(
+                        """
+                        INSERT INTO shelfmesh_sku_mappings
+                        (tenant_id, sku, marketplace, external_listing_id, external_inventory_id, pricing_rule_json, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """)) {
+                    ins.setString(1, mapping.tenantId());
+                    ins.setString(2, mapping.sku());
+                    ins.setString(3, mapping.marketplace().slug());
+                    ins.setString(4, mapping.externalListingId());
+                    ins.setString(5, mapping.externalInventoryId());
+                    ins.setString(6, ruleJson);
+                    ins.setTimestamp(7, Timestamp.from(now));
+                    ins.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException ex) {
+                safeRollback(c);
+                throw ex;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to save SKU mapping", e);
+        }
+    }
+
+    @Override
+    public Optional<SkuMapping> findMapping(String tenantId, String sku, MarketplaceId marketplace) {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT tenant_id, sku, marketplace, external_listing_id, external_inventory_id, pricing_rule_json, updated_at " +
+                             "FROM shelfmesh_sku_mappings WHERE tenant_id = ? AND sku = ? AND marketplace = ?")) {
+            ps.setString(1, tenantId);
+            ps.setString(2, sku);
+            ps.setString(3, marketplace.slug());
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(mapSkuMapping(rs)) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to find SKU mapping", e);
+        }
+    }
+
+    @Override
+    public List<SkuMapping> listMappingsForSku(String tenantId, String sku) {
+        List<SkuMapping> out = new ArrayList<>();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT tenant_id, sku, marketplace, external_listing_id, external_inventory_id, pricing_rule_json, updated_at " +
+                             "FROM shelfmesh_sku_mappings WHERE tenant_id = ? AND sku = ? ORDER BY marketplace")) {
+            ps.setString(1, tenantId);
+            ps.setString(2, sku);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(mapSkuMapping(rs));
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list SKU mappings", e);
+        }
+        return out;
+    }
+
+    @Override
+    public List<SkuMapping> listAllMappings(String tenantId) {
+        List<SkuMapping> out = new ArrayList<>();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT tenant_id, sku, marketplace, external_listing_id, external_inventory_id, pricing_rule_json, updated_at " +
+                             "FROM shelfmesh_sku_mappings WHERE tenant_id = ? ORDER BY sku, marketplace")) {
+            ps.setString(1, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(mapSkuMapping(rs));
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list all SKU mappings", e);
+        }
+        return out;
+    }
+
+    private static SkuMapping mapSkuMapping(ResultSet rs) throws SQLException {
+        String ruleJson = rs.getString("pricing_rule_json");
+        ChannelPricingRule rule = null;
+        if (ruleJson != null && !ruleJson.isBlank()) {
+            try {
+                rule = JsonSupport.mapper().readValue(ruleJson, ChannelPricingRule.class);
+            } catch (Exception ignored) {}
+        }
+        return new SkuMapping(
+                rs.getString("tenant_id"),
+                rs.getString("sku"),
+                MarketplaceId.fromSlug(rs.getString("marketplace")),
+                rs.getString("external_listing_id"),
+                rs.getString("external_inventory_id"),
+                rule,
+                rs.getTimestamp("updated_at").toInstant()
+        );
+    }
+
+    // ==================== OutboundWebhookStore (AES-256-GCM encrypted secrets) ====================
+
+    @Override
+    public OutboundSubscription saveSubscription(String tenantId, String targetUrl, String signingSecret) {
+        String id = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     """
+                     INSERT INTO shelfmesh_outbound_webhooks
+                     (subscription_id, tenant_id, target_url, signing_secret, active, created_at)
+                     VALUES (?, ?, ?, ?, TRUE, ?)
+                     """)) {
+            ps.setString(1, id);
+            ps.setString(2, tenantId);
+            ps.setString(3, targetUrl);
+            ps.setString(4, cipher.encrypt(signingSecret));
+            ps.setTimestamp(5, Timestamp.from(now));
+            ps.executeUpdate();
+            return new OutboundSubscription(id, tenantId, targetUrl, signingSecret, true, now);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to save outbound webhook subscription", e);
+        }
+    }
+
+    @Override
+    public List<OutboundSubscription> listSubscriptions(String tenantId) {
+        List<OutboundSubscription> out = new ArrayList<>();
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "SELECT subscription_id, tenant_id, target_url, signing_secret, active, created_at " +
+                             "FROM shelfmesh_outbound_webhooks WHERE tenant_id = ? ORDER BY created_at ASC")) {
+            ps.setString(1, tenantId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new OutboundSubscription(
+                            rs.getString("subscription_id"),
+                            rs.getString("tenant_id"),
+                            rs.getString("target_url"),
+                            cipher.decrypt(rs.getString("signing_secret")),
+                            rs.getBoolean("active"),
+                            rs.getTimestamp("created_at").toInstant()
+                    ));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to list outbound webhook subscriptions", e);
+        }
+        return out;
+    }
+
+    @Override
+    public void deleteSubscription(String tenantId, String subscriptionId) {
+        try (Connection c = dataSource.getConnection();
+             PreparedStatement ps = c.prepareStatement(
+                     "DELETE FROM shelfmesh_outbound_webhooks WHERE tenant_id = ? AND subscription_id = ?")) {
+            ps.setString(1, tenantId);
+            ps.setString(2, subscriptionId);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to delete outbound webhook subscription", e);
+        }
     }
 
     private static OutboxTask mapOutbox(ResultSet rs) throws SQLException {

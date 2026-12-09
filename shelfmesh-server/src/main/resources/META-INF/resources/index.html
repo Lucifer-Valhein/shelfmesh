@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShelfMesh — Live Unified Commerce Ops Console</title>
+  <style>
+    :root { --bg: #0b1020; --card: #131b31; --border: #24304f; --text: #e8eefc; --muted: #93a3c6; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; }
+    * { box-sizing: border-box; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 28px; max-width: 1200px; margin-inline: auto; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; border-bottom: 1px solid var(--border); padding-bottom: 16px; }
+    h1 { margin: 0; font-size: 1.5rem; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+    .links a { color: var(--accent); text-decoration: none; margin-left: 14px; font-size: 0.9rem; font-weight: 500; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 24px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .mp-name { font-weight: 600; font-size: 1rem; display: flex; justify-content: space-between; align-items: center; }
+    .badge { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(56,189,248,0.15); color: var(--accent); }
+    .ok-badge { background: rgba(34,197,94,0.15); color: var(--ok); }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+    input { background: #0d1427; border: 1px solid var(--border); color: var(--text); padding: 8px 12px; border-radius: 8px; font-size: 0.9rem; }
+    button { background: var(--accent); color: #051120; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.88rem; }
+    button.secondary { background: #1e2942; color: var(--text); border: 1px solid var(--border); }
+    button.danger { background: var(--err); color: white; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    #log { background: #070b16; border: 1px solid var(--border); border-radius: 10px; padding: 12px; font-family: ui-monospace, monospace; font-size: 0.82rem; max-height: 180px; overflow: auto; color: #a5f3fc; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>ShelfMesh Ops Console <span class="badge ok-badge">Java 25 · Quarkus 3.40</span></h1>
+      <div class="sub">Zero-Hibernate Anti-Oversell Ledger · 9 TCK-Verified Marketplaces · Transactional Outbox</div>
+    </div>
+    <div class="links">
+      <a href="/q/swagger-ui" target="_blank">Swagger UI</a>
+      <a href="/q/metrics" target="_blank">Prometheus Metrics</a>
+      <a href="/q/health" target="_blank">Health</a>
+    </div>
+  </header>
+
+  <section>
+    <h2 style="font-size:1.05rem; margin-bottom:10px;">Registered Marketplace Adapters (<span id="mpCount">0</span>)</h2>
+    <div id="mpGrid" class="grid"></div>
+  </section>
+
+  <section class="card" style="margin-bottom:20px;">
+    <h2 style="margin-top:0; font-size:1.05rem;">Live Anti-Oversell Ledger Sandbox</h2>
+    <div class="row">
+      <input id="tenant" value="demo-store" placeholder="Tenant ID" />
+      <input id="sku" value="AJ1-CHICAGO-10" placeholder="SKU" />
+      <input id="qty" type="number" value="1" min="1" style="width:80px;" />
+      <button onclick="stockIn()">+ Stock In</button>
+      <button class="danger" onclick="simulateSale()">Simulate Sale Webhook (HMAC)</button>
+      <button class="secondary" onclick="refreshAll()">Refresh</button>
+    </div>
+    <table>
+      <thead><tr><th>SKU</th><th>Available</th><th>Reserved</th><th>Sold</th><th>Updated</th></tr></thead>
+      <tbody id="invBody"><tr><td colspan="5" style="color:var(--muted)">No stock balances yet — click "+ Stock In" above.</td></tr></tbody>
+    </table>
+    <div id="log">Ready. Stock in qty=1, click "Simulate Sale Webhook" once (commits sale), then click again to see HTTP 409 Oversell Blocked!</div>
+  </section>
+
+  <script>
+    const log = (msg) => {
+      const el = document.getElementById('log');
+      el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
+    };
+    async function loadMarketplaces() {
+      const list = await fetch('/api/v1/marketplaces').then(r => r.json());
+      document.getElementById('mpCount').textContent = list.length;
+      document.getElementById('mpGrid').innerHTML = list.map(m => `
+        <div class="card">
+          <div class="mp-name">${m.displayName} <span class="badge">${m.rateLimitPolicy.requestsPerSecond} req/s</span></div>
+          <div class="sub">${m.slug} · ${m.capabilities.length} capabilities</div>
+        </div>
+      `).join('');
+    }
+    async function loadInventory() {
+      const tenant = document.getElementById('tenant').value.trim();
+      const rows = await fetch(`/api/v1/tenants/${encodeURIComponent(tenant)}/inventory`).then(r => r.json());
+      const body = document.getElementById('invBody');
+      if (!rows.length) {
+        body.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">No stock balances yet.</td></tr>';
+        return;
+      }
+      body.innerHTML = rows.map(r => `
+        <tr><td><code>${r.sku}</code></td><td><b>${r.available}</b></td><td>${r.reserved}</td><td>${r.sold}</td><td style="color:var(--muted)">${r.updatedAt}</td></tr>
+      `).join('');
+    }
+    async function stockIn() {
+      const tenant = document.getElementById('tenant').value.trim();
+      const sku = document.getElementById('sku').value.trim();
+      const qty = parseInt(document.getElementById('qty').value, 10) || 1;
+      const res = await fetch(`/api/v1/tenants/${encodeURIComponent(tenant)}/inventory/${encodeURIComponent(sku)}/stock-in`, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ quantity: qty, fanOut: true, referenceId: 'UI-STOCK-IN' })
+      }).then(r => r.json());
+      log(`STOCK_IN ${sku} +${qty} -> available=${res.balance.available}`);
+      await loadInventory();
+    }
+    async function simulateSale() {
+      const tenant = document.getElementById('tenant').value.trim();
+      const sku = document.getElementById('sku').value.trim();
+      const r = await fetch(`/api/v1/tenants/${encodeURIComponent(tenant)}/sandbox/simulate-sale`, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ sku, quantity: 1, price: 425 })
+      });
+      const data = await r.json();
+      if (r.status === 409) {
+        log(`409 OVERSELL BLOCKED for ${sku} (available=${data.available}, requested=${data.requested})!`);
+      } else {
+        log(`200 SALE COMMITTED via HMAC webhook (${data.event.order.externalOrderId})`);
+      }
+      await loadInventory();
+    }
+    async function refreshAll() { await loadMarketplaces(); await loadInventory(); }
+    refreshAll();
+  </script>
+</body>
+</html>
